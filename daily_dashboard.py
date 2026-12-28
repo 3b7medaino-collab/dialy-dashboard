@@ -373,18 +373,26 @@ with t5:
     st.dataframe(df_sub[["التاريخ", "مسائي_باطنة", "مسائي_اطفال", "مسائي_اسنان", "مسائي_علاج_طبيعي", "مسائي_عظام"]], use_container_width=True, hide_index=True)
 
 with t6:
-    st.subheader("🗄️ تعديل أو إضافة بيانات يوم جديد (مثل أيام 28 إلى 31 ديسمبر)")
-    edited_daily = st.data_editor(df_daily, num_rows="dynamic", use_container_width=True, key="daily_editor")
-    c_save, c_dl = st.columns(2)
-    with c_save:
-        if st.button("💾 حفظ التعديلات اليومية على السيرفر", type="primary", use_container_width=True):
-            edited_daily = edited_daily.sort_values("التاريخ").reset_index(drop=True)
-            edited_daily.to_excel(DAILY_FILE, index=False, engine="openpyxl")
-            st.cache_data.clear()
-            st.success("✅ تم حفظ البيانات اليومية بنجاح!")
-            st.rerun()
-    with c_dl:
-        buf = io.BytesIO()
-        with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-            edited_daily.to_excel(writer, index=False)
-        st.download_button("📥 تحميل نسخة Excel اليومية", data=buf.getvalue(), file_name="daily_data_updated.xlsx", use_container_width=True)
+    st.subheader("🔒 إدارة وتحديث البيانات اليومية (مخصص للمسؤول فقط)")
+    admin_pass = st.text_input("أدخل كلمة المرور لفتح صلاحيات التعديل والإضافة:", type="password", key="daily_admin_pwd")
+
+    if admin_pass == "alsalhia2026":  # 👈 يمكنك تغيير كلمة المرور هنا لأي كلمة تريدها
+        st.success("✅ تم التحقق بنجاح! يمكنك الآن تعديل البيانات أو إضافة أيام جديدة.")
+        edited_daily = st.data_editor(df_daily, num_rows="dynamic", use_container_width=True, key="daily_editor")
+        c_save, c_dl = st.columns(2)
+        with c_save:
+            if st.button("💾 حفظ التعديلات اليومية على السيرفر", type="primary", use_container_width=True):
+                edited_daily = edited_daily.sort_values("التاريخ").reset_index(drop=True)
+                edited_daily.to_excel(DAILY_FILE, index=False, engine="openpyxl")
+                st.cache_data.clear()
+                st.success("✅ تم حفظ البيانات اليومية بنجاح!")
+                st.rerun()
+        with c_dl:
+            buf = io.BytesIO()
+            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                edited_daily.to_excel(writer, index=False)
+            st.download_button("📥 تحميل نسخة Excel اليومية", data=buf.getvalue(), file_name="daily_data_updated.xlsx", use_container_width=True)
+    elif admin_pass != "":
+        st.error("❌ كلمة المرور غير صحيحة! لا تملك صلاحية تعديل البيانات.")
+    else:
+        st.info("ℹ️ هذا القسم محمي؛ العرض والطباعة متاحان للجميع، والتعديل يتطلب كلمة مرور المسؤول.")
