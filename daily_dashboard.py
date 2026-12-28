@@ -376,7 +376,7 @@ with t6:
     st.subheader("🔒 إدارة وتحديث البيانات اليومية (مخصص للمسؤول فقط)")
     admin_pass = st.text_input("أدخل كلمة المرور لفتح صلاحيات التعديل والإضافة:", type="password", key="daily_admin_pwd")
 
-    if admin_pass == "alsalhia2026":  # 👈 يمكنك تغيير كلمة المرور هنا لأي كلمة تريدها
+    if admin_pass == "alsalhiadialy2026":  # 👈 يمكنك تغيير كلمة المرور هنا لأي كلمة تريدها
         st.success("✅ تم التحقق بنجاح! يمكنك الآن تعديل البيانات أو إضافة أيام جديدة.")
         edited_daily = st.data_editor(df_daily, num_rows="dynamic", use_container_width=True, key="daily_editor")
         c_save, c_dl = st.columns(2)
