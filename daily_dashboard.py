@@ -238,16 +238,17 @@ st.markdown(f"""
 """, unsafe_allow_html=True)
 
 DAILY_FILE = "daily_data.xlsx"
-
 @st.cache_data
-def load_daily_data():
+def load_daily_data(file_mtime):
     if not os.path.exists(DAILY_FILE):
         return None
     df = pd.read_excel(DAILY_FILE, engine="openpyxl")
     df["التاريخ"] = pd.to_datetime(df["التاريخ"]).dt.strftime("%Y-%m-%d")
     return df.sort_values("التاريخ").reset_index(drop=True)
 
-df_daily = load_daily_data()
+daily_mtime = os.path.getmtime(DAILY_FILE) if os.path.exists(DAILY_FILE) else 0
+df_daily = load_daily_data(daily_mtime)
+
 if df_daily is None:
     st.error("⚠️ ملف daily_data.xlsx غير موجود! شغّل سكربت build_daily_data.py أولاً.")
     st.stop()
