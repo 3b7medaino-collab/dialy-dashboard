@@ -79,7 +79,7 @@ def get_image_base64(path):
     with open(path, "rb") as f:
         return base64.b64encode(f.read()).decode()
 
-GOOGLE_SHEET_ID = "1dxuxd5DVsvOoEoG4lcq3dh8-0t5ann2ReF4xoDRd5bE"
+GOOGLE_SHEET_ID = "1dxuxd5DVsvOoEoG4Icq3dhB-0t5ann2ReF4xoDRd5bE"
 
 def safe_read_excel(file_path, required_cols):
     """قراءة مباشرة وفورية من Google Sheets بصيغة XLSX"""
