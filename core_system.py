@@ -81,7 +81,7 @@ def get_image_base64(path):
 
 GOOGLE_SHEET_ID = "1dxuxd5DVsvOoEoG4Icq3dhB-0t5ann2ReF4xoDRd5bE"
 def safe_read_excel(file_path, required_cols):
-    """قراءة مباشرة وفورية من Google Sheets مع التحقق الذكي من الورقة الصحيحة"""
+    """قراءة مباشرة وفورية من Google Sheets مع تنظيف وتحويل الأعمدة الرقمية تلقائياً"""
     is_daily_app = "daily" in file_path.lower()
     sheet_tab = "Daily" if is_daily_app else "Monthly"
     nocache = int(time.time())
@@ -93,7 +93,6 @@ def safe_read_excel(file_path, required_cols):
         if sheet_tab in excel_data.sheet_names:
             df = excel_data.parse(sheet_tab)
         else:
-            # البحث تلقائياً عن الورقة الصحيحة حسب الأعمدة المميزة لكل تطبيق
             target_col = "التاريخ" if is_daily_app else "نصف_السنة"
             df = None
             for s_name in excel_data.sheet_names:
@@ -103,21 +102,23 @@ def safe_read_excel(file_path, required_cols):
                     break
             if df is None:
                 raise ValueError(f"لم يتم العثور على ورقة {sheet_tab} في Google Sheets!")
-
-        for col in required_cols:
-            if col not in df.columns:
-                df[col] = 0
-        return df, None
-
     except Exception as e:
         st.sidebar.error(f"⚠️ تنبيه Google Sheets: {e}")
         if not os.path.exists(file_path):
             return None, f"الملف المحلي {file_path} غير موجود."
         df = pd.read_excel(file_path, engine="openpyxl")
-        for col in required_cols:
-            if col not in df.columns:
-                df[col] = 0
-        return df, None
+
+    # إضافة أي عمود ناقص وتنظيف جميع الأعمدة الرقمية من النصوص أو علامة %
+    text_cols = {"التاريخ", "الشهر", "نصف_السنة"}
+    for col in required_cols:
+        if col not in df.columns:
+            df[col] = 0
+        if col not in text_cols:
+            df[col] = df[col].astype(str).str.replace("%", "", regex=False).str.replace(",", "", regex=False).str.strip()
+            df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0)
+
+    return df, None
+
 
 def safe_write_excel(df, file_path):
     """حفظ مزدوج وفوري: يكتب في السيرفر + يحدّث Google Sheets في نفس اللحظة"""
@@ -486,16 +487,19 @@ def enforce_authentication(app_name: str):
 
         with st.form("secure_login_form"):
             st.subheader(f"🔐 تسجيل الدخول - {app_name}")
-            in_user = st.text_input("اسم المستخدم (Username):")
+            in_user = st.text_input("اسم المستخدم (Username):", placeholder="Mohamed Abdelhamid")
             in_email = st.text_input("البريد الإلكتروني الشخصي (Gmail):", placeholder="example@gmail.com")
+            in_visitor_name = st.text_input("الاسم بالكامل والصفة (مطلوب للمستخدمين العاديين - اختياري للأدمن):")
             in_pass = st.text_input("كلمة المرور (Password):", type="password")
             submitted = st.form_submit_button("🔓 دخول إلى لوحة المؤشرات", type="primary", use_container_width=True)
 
             if submitted:
                 u_clean = in_user.strip()
                 e_clean = in_email.strip().lower()
+                v_name_clean = in_visitor_name.strip()
+
                 if not u_clean or not e_clean or not in_pass:
-                    st.warning("⚠️ يرجى ملء جميع الحقول (اسم المستخدم، البريد الإلكتروني، وكلمة المرور).")
+                    st.warning("⚠️ يرجى ملء الحقول الأساسية (اسم المستخدم، البريد الإلكتروني، وكلمة المرور).")
                 elif not e_clean.endswith("@gmail.com"):
                     st.error("❌ يجب إدخال بريد إلكتروني صحيح ينتهي بـ @gmail.com لتوثيق الهوية.")
                 else:
@@ -509,21 +513,32 @@ def enforce_authentication(app_name: str):
                     conn.close()
 
                     if row and row[8] == 1 and row[2] == hash_password(in_pass):
-                        st.session_state["failed_attempts"] = 0
-                        is_adm = (row[4] == "Admin")
-                        user_obj = {
-                            "username": row[0],
-                            "email": e_clean,
-                            "registered_email": row[1],
-                            "full_name": row[3],
-                            "role": row[4],
-                            "can_pdf": bool(row[5]) or is_adm,
-                            "can_edit": bool(row[6]) or is_adm,
-                            "can_export": bool(row[7]) or is_adm
-                        }
-                        st.session_state["authenticated_user"] = user_obj
-                        log_audit_event(app_name, row[0], e_clean, row[4], "تسجيل دخول ناجح", f"دخول إلى {app_name}")
-                        st.rerun()
+                        user_role_db = row[4]
+                        # اشتراط كتابة الاسم للمستخدم العادي (Viewer) فقط
+                        if user_role_db == "Viewer" and len(v_name_clean) < 3:
+                            st.error("⚠️ بصفتك مستخدماً عادياً، يجب كتابة اسمك بالكامل في خانة الاسم قبل الدخول.")
+                        else:
+                            st.session_state["failed_attempts"] = 0
+                            is_adm = (user_role_db == "Admin")
+                            # إذا كتب اسمه يُعتمد في السجل، وإلا يُستخدم الاسم المسجل في النظام
+                            final_display_name = v_name_clean if len(v_name_clean) >= 3 else row[3]
+
+                            user_obj = {
+                                "username": row[0],
+                                "email": e_clean,
+                                "registered_email": row[1],
+                                "full_name": final_display_name,
+                                "role": user_role_db,
+                                "can_pdf": bool(row[5]) or is_adm,
+                                "can_edit": bool(row[6]) or is_adm,
+                                "can_export": bool(row[7]) or is_adm
+                            }
+                            st.session_state["authenticated_user"] = user_obj
+                            log_audit_event(
+                                app_name, row[0], e_clean, user_role_db,
+                                "تسجيل دخول ناجح", f"الاسم المسجل: {final_display_name}"
+                            )
+                            st.rerun()
                     else:
                         st.session_state["failed_attempts"] += 1
                         log_audit_event(app_name, u_clean, e_clean, "غير معروف", "محاولة دخول فاشلة", f"محاولة رقم {st.session_state['failed_attempts']}")
@@ -533,6 +548,7 @@ def enforce_authentication(app_name: str):
                         else:
                             st.error("❌ بيانات الدخول غير صحيحة أو الحساب غير مفعل.")
     st.stop()
+
 
 # ==============================================================================
 # 6. لوحة تحكم الأدمن (تخصيص صلاحيات كل مستخدم + تغيير كلمة المرور + سجل المراقبة)
@@ -579,13 +595,14 @@ def render_admin_control_panel(current_user: dict, app_name: str):
     st.markdown("#### 👥 إدارة المستخدمين وتخصيص صلاحيات كل شخص")
     col_add, col_table = st.columns([1, 1.7])
 
+    
     with col_add:
         with st.form("create_custom_user_form", clear_on_submit=True):
             st.markdown("##### ➕ إضافة مستخدم بصلاحيات مخصصة")
-            u_name = st.text_input("اسم المستخدم (Username):")
-            u_full = st.text_input("الاسم بالكامل والصفة:")
-            u_mail = st.text_input("البريد الإلكتروني (Gmail):", placeholder="user@gmail.com")
-            u_pass = st.text_input("كلمة المرور:", type="password")
+            u_name = st.text_input("اسم المستخدم (Username - مطلوب):")
+            u_full = st.text_input("الاسم بالكامل والصفة (مطلوب للأدمن/المدير - اختياري للمستخدم العادي):")
+            u_mail = st.text_input("البريد الإلكتروني Gmail (اختياري):", placeholder="اتركه فارغاً ليكتبه المستخدم بنفسه")
+            u_pass = st.text_input("كلمة المرور (مطلوبة):", type="password")
             u_role = st.selectbox(
                 "الفئة الوظيفية:",
                 ["Viewer", "Manager", "Admin"],
@@ -597,19 +614,21 @@ def render_admin_control_panel(current_user: dict, app_name: str):
             p_exp = st.checkbox("📥 السماح بتحميل ملف Excel الخام", value=False)
 
             if st.form_submit_button("➕ إنشاء الحساب وحفظ الصلاحيات", type="primary", use_container_width=True):
-                if not u_name.strip() or not u_full.strip() or not u_mail.strip() or not u_pass:
-                    st.warning("⚠️ يرجى ملء جميع الحقول الأساسية.")
+                if not u_name.strip() or not u_pass:
+                    st.warning("⚠️ يرجى كتابة اسم المستخدم وكلمة المرور على الأقل.")
                 else:
+                    final_mail = u_mail.strip().lower() if u_mail.strip() else "user_entry@gmail.com"
+                    final_full = u_full.strip() if u_full.strip() else f"مستخدم ({u_name.strip()})"
                     try:
                         conn = sqlite3.connect(DB_FILE, check_same_thread=False)
                         conn.execute("""
                             INSERT INTO users (username, email, password_hash, full_name, role, can_pdf, can_edit, can_export, is_active)
                             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 1)
-                        """, (u_name.strip(), u_mail.strip().lower(), hash_password(u_pass), u_full.strip(), u_role, int(p_pdf), int(p_edit), int(p_exp)))
+                        """, (u_name.strip(), final_mail, hash_password(u_pass), final_full, u_role, int(p_pdf), int(p_edit), int(p_exp)))
                         conn.commit()
                         conn.close()
                         log_audit_event(app_name, current_user["username"], current_user["email"], "Admin", "إضافة مستخدم", f"إضافة {u_name} (PDF={p_pdf}, Edit={p_edit})")
-                        st.success(f"✅ تم إنشاء حساب ({u_full}) بنجاح!")
+                        st.success(f"✅ تم إنشاء حساب ({final_full}) بنجاح!")
                         st.rerun()
                     except sqlite3.IntegrityError:
                         st.error("❌ اسم المستخدم موجود بالفعل.")
