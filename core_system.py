@@ -78,22 +78,37 @@ def get_image_base64(path):
         return ""
     with open(path, "rb") as f:
         return base64.b64encode(f.read()).decode()
+GOOGLE_SHEET_ID = "1dxuxd5DVsvOoEoG4lcq3dh8-0t5ann2ReF4xoDRd5bE"
 
 def safe_read_excel(file_path, required_cols):
-    if not os.path.exists(file_path):
-        return None, f"الملف {file_path} غير موجود."
-    for attempt in range(4):
-        try:
-            df = pd.read_excel(file_path, engine="openpyxl")
-            for col in required_cols:
-                if col not in df.columns:
-                    df[col] = 0
-            return df, None
-        except PermissionError:
-            time.sleep(0.5)
-        except Exception as e:
-            return None, f"خطأ أثناء قراءة {file_path}: {e}"
-    return None, f"⚠️ الملف {file_path} مفتوح حالياً في برنامج آخر. يرجى إغلاقه والمحاولة مرة أخرى."
+    """قراءة البيانات مباشرة من Google Sheets أونلاين مع الرجوع للملف المحلي كنسخة احتياطية"""
+    sheet_tab = "Daily" if "daily" in file_path.lower() else "Monthly"
+    base = "https://" + "docs.google.com" + "/spreadsheets/d/"
+    csv_url = f"{base}{GOOGLE_SHEET_ID}/gviz/tq?tqx=out:csv&sheet={sheet_tab}"
+
+
+    try:
+        df = pd.read_csv(csv_url)
+        for col in required_cols:
+            if col not in df.columns:
+                df[col] = 0
+        return df, None
+    except Exception:
+        # في حال تعذر الاتصال بالإنترنت يقرأ من الملف المحلي كاحتياطي
+        if not os.path.exists(file_path):
+            return None, f"تعذر الاتصال بـ Google Sheets والملف المحلي {file_path} غير موجود."
+        for attempt in range(4):
+            try:
+                df = pd.read_excel(file_path, engine="openpyxl")
+                for col in required_cols:
+                    if col not in df.columns:
+                        df[col] = 0
+                return df, None
+            except PermissionError:
+                time.sleep(0.5)
+            except Exception as e:
+                return None, f"خطأ أثناء قراءة {file_path}: {e}"
+        return None, f"⚠️ الملف {file_path} مفتوح حالياً في برنامج آخر."
 
 def safe_write_excel(df, file_path):
     temp_file = f"{file_path}.tmp.xlsx"
