@@ -2,24 +2,16 @@ import streamlit as st
 import pandas as pd
 import numpy as np
 import plotly.express as px
-from fpdf import FPDF
-import arabic_reshaper
-from bidi.algorithm import get_display
 from PIL import Image
-import base64
-import os
 import io
 
-def find_image_file(base_name):
-    for ext in [".png", ".jpg", ".jpeg", ".webp"]:
-        if os.path.exists(base_name + ext):
-            return base_name + ext
-    return None
-
-@st.cache_data
-def get_image_base64(path):
-    with open(path, "rb") as f:
-        return base64.b64encode(f.read()).decode()
+from core_system import (
+    DAILY_EXCEL, DAILY_COLUMNS, MONTH_ORDER,
+    find_image_file, get_image_base64, safe_read_excel, safe_write_excel,
+    get_hospital_settings, log_audit_event, render_theme_switcher,
+    enforce_authentication, render_admin_control_panel
+)
+from pdf_generator import build_daily_custom_pdf
 
 # 1. إعداد الصفحة
 icon_path = find_image_file("hospital_icon")
@@ -32,287 +24,129 @@ st.set_page_config(
     initial_sidebar_state="collapsed"
 )
 
-# أداة اختيار المظهر
-with st.expander("🎨 تخصيص المظهر والألوان (نهاري / ليلي / مخصص)", expanded=False):
-    th_c1, th_c2, th_c3, th_c4 = st.columns(4)
-    theme_mode = th_c1.radio("اختر وضع العرض:", ["نهاري (Light)", "ليلي (Dark)", "مخصص (Custom)"], horizontal=True)
-    if theme_mode == "مخصص (Custom)":
-        bg_color = th_c2.color_picker("لون الخلفية", "#f8fafc")
-        primary_color = th_c3.color_picker("اللون الأساسي", "#0f4c81")
-        text_color = th_c4.color_picker("لون النصوص والأرقام", "#000000")
-        card_bg = "#ffffff" if text_color.lower() in ["#000000", "#0f172a", "#111111"] else "#1e293b"
-    elif theme_mode == "ليلي (Dark)":
-        bg_color = "#0b0f19"
-        primary_color = "#3b82f6"
-        text_color = "#ffffff"
-        card_bg = "#161e2e"
-    else:
-        bg_color = "#f8fafc"
-        primary_color = "#0f4c81"
-        text_color = "#000000"
-        card_bg = "#ffffff"
+render_theme_switcher()
 
-scheme_type = "dark" if theme_mode == "ليلي (Dark)" else "light"
+# 2. التحقق من الهوية والصلاحيات التفصيلية
+APP_NAME = "لوحة المتابعة اليومية"
+current_user = enforce_authentication(APP_NAME)
+user_role = current_user["role"]
+can_pdf = current_user["can_pdf"]
+can_edit = current_user["can_edit"]
+can_export = current_user["can_export"]
 
-st.markdown(f"""
-<style>
-    @import url('https://googleapis.com');
-    :root, html, body, .stApp {{
-        color-scheme: {scheme_type} !important;
-        font-family: 'Cairo', sans-serif !important;
-        background-color: {bg_color} !important;
-        color: {text_color} !important;
-    }}
-    [data-testid="stAppViewContainer"] .main .block-container,
-    section[data-testid="stSidebar"] > div {{
-        direction: rtl;
-        text-align: right;
-    }}
-    section[data-testid="stSidebar"][aria-expanded="false"] {{
-        transform: translateX(-100%) !important;
-        width: 0px !important;
-        min-width: 0px !important;
-        opacity: 0 !important;
-        pointer-events: none !important;
-    }}
-    section[data-testid="stSidebar"][aria-expanded="true"] {{
-        width: 320px !important;
-        max-width: 88vw !important;
-        background-color: {card_bg} !important;
-        z-index: 99999 !important;
-    }}
-    [data-testid="collapsedControl"],
-    button[data-testid="stExpandSidebarButton"] {{
-        background-color: {primary_color} !important;
-        color: #ffffff !important;
-        border-radius: 8px !important;
-    }}
-    .centered-header {{
-        display: flex;
-        flex-direction: column;
-        align-items: center;
-        justify-content: center;
-        text-align: center;
-        padding: 10px 0 18px 0;
-        margin-bottom: 15px;
-        border-bottom: 2px solid {primary_color};
-    }}
-    .centered-header img {{
-        width: 110px;
-        height: auto;
-        margin-bottom: 10px;
-        border-radius: 12px;
-        background-color: #ffffff;
-        padding: 6px;
-    }}
-    .centered-header h4 {{ margin: 0; color: {primary_color} !important; font-weight: 800; }}
-    .centered-header h1 {{ margin: 4px 0 0 0; color: {text_color} !important; font-weight: 800; }}
-    .stTabs [data-baseweb="tab-list"] {{
-        gap: 6px;
-        flex-wrap: nowrap !important;
-        overflow-x: auto !important;
-        padding-bottom: 6px;
-    }}
-    .stTabs [data-baseweb="tab"] {{
-        background-color: {card_bg} !important;
-        border: 1px solid #94a3b8 !important;
-        border-radius: 8px !important;
-        padding: 8px 14px !important;
-        white-space: nowrap !important;
-        flex-shrink: 0 !important;
-    }}
-    .stTabs [data-baseweb="tab"] * {{ color: {text_color} !important; font-weight: 700 !important; }}
-    .stTabs [aria-selected="true"] {{ background-color: {primary_color} !important; border-color: {primary_color} !important; }}
-    .stTabs [aria-selected="true"] * {{ color: #ffffff !important; }}
-    div[data-testid="metric-container"], div[data-testid="stMetric"] {{
-        background-color: {card_bg} !important;
-        border: 1px solid #94a3b8 !important;
-        border-right: 5px solid {primary_color} !important;
-        border-radius: 10px !important;
-        padding: 12px 16px !important;
-    }}
-    [data-testid="stMetricValue"] *, [data-testid="stMetricLabel"] *, .stMarkdown *,
-    section[data-testid="stSidebar"] * {{
-        color: {text_color} !important;
-        -webkit-text-fill-color: {text_color} !important;
-        opacity: 1 !important;
-    }}
-    .stTabs [aria-selected="true"] *, button[kind="primary"] *, [data-testid="stDownloadButton"] button * {{
-        color: #ffffff !important;
-        -webkit-text-fill-color: #ffffff !important;
-    }}
-</style>
-""", unsafe_allow_html=True)
-
-# 2. دوال PDF المخصص لليومي والشهري
-def ar(text):
-    if text is None: return ""
-    return get_display(arabic_reshaper.reshape(str(text)))
-
-def generate_daily_pdf(df_sub, period_title, selected_sections):
-    pdf = FPDF(orientation="P", unit="mm", format="A4")
-    pdf.add_page()
-    moh_pdf_logo = find_image_file("moh_logo")
-    if moh_pdf_logo:
-        pdf.image(moh_pdf_logo, x=92, y=8, w=26)
-        pdf.ln(26)
-
-    font_loaded = False
-    for f_path in ["arial.ttf", "ARIAL.TTF", "C:/Windows/Fonts/arial.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"]:
-        if os.path.exists(f_path):
-            try:
-                pdf.add_font("ArabicFont", "", f_path)
-                pdf.set_font("ArabicFont", size=12)
-                font_loaded = True
-                break
-            except Exception:
-                continue
-    if not font_loaded:
-        pdf.set_font("Helvetica", size=12)
-
-    pdf.set_fill_color(15, 76, 129)
-    pdf.set_text_color(255, 255, 255)
-    pdf.cell(0, 14, ar("تقرير المتابعة اليومية - مستشفى الصالحية الجديدة المركزي"), ln=True, align="C", fill=True)
-    pdf.ln(3)
-
-    pdf.set_text_color(30, 41, 59)
-    pdf.multi_cell(0, 8, ar(f"الفترة المحددة: {period_title} (إجمالي {len(df_sub)} يوم)"), align="R")
-    pdf.ln(3)
-
-    s = df_sub.sum(numeric_only=True)
-    sections_map = {
-        "1. الاستقبال والطوارئ": [
-            ("إجمالي مرضى الاستقبال", f"{int(s['مرضى_الاستقبال']):,}"),
-            ("وفيات الاستقبال", f"{int(s['وفيات_الاستقبال']):,}"),
-            ("حالات كشك النسا", f"{int(s['كشك_النسا']):,}"),
-            ("طوارئ جراحة / طوارئ عظام", f"{int(s['طوارئ_جراحة']):,} جراحة | {int(s['طوارئ_عظام']):,} عظام"),
-            ("خروج حسب الطلب / بدون إذن", f"{int(s['خروج_حسب_الطلب']):,} طلب | {int(s['خروج_بدون_اذن']):,} بدون إذن"),
-            ("التحويلات الخارجية", f"{int(s['التحويلات']):,}")
-        ],
-        "2. نشاط المعمل": [
-            ("مترددي المعمل (طوارئ / عيادات / داخلي)", f"{int(s['معمل_طوارئ_حالات']):,} | {int(s['معمل_عيادات_حالات']):,} | {int(s['معمل_داخلي_حالات']):,}"),
-            ("فحوصات المعمل (طوارئ / عيادات / داخلي)", f"{int(s['معمل_طوارئ_فحوصات']):,} | {int(s['معمل_عيادات_فحوصات']):,} | {int(s['معمل_داخلي_فحوصات']):,}"),
-            ("إجمالي المترددين على المعمل", f"{int(s['معمل_اجمالي_مترددين']):,}"),
-            ("إجمالي الفحوصات المعملية", f"{int(s['معمل_اجمالي_فحوصات']):,}")
-        ],
-        "3. العيادات الصباحية والخدمات": [
-            ("إجمالي العيادات المجمعة", f"{int(s['عيادات_مجمعة']):,}"),
-            ("عيادة العظام / الجبيرة", f"{int(s['عيادة_عظام']):,} عظام | {int(s['جبيرة']):,} جبيرة"),
-            ("خلع الأسنان / الغيار", f"{int(s['خلع_اسنان']):,} أسنان | {int(s['غيار']):,} غيار"),
-            ("جلسات العلاج الطبيعي", f"{int(s['جلسات_علاج_طبيعي']):,}")
-        ],
-        "4. الولادات والغسيل الكلوي": [
-            ("الولادات الطبيعية / القيصرية", f"{int(s['ولادة_طبيعية']):,} طبيعي | {int(s['ولادة_قيصرية']):,} قيصري"),
-            ("جلسات الغسيل الكلوي", f"{int(s['غسيل_كلوي']):,}")
-        ],
-        "5. العيادات المسائية": [
-            ("مسائي باطنة / أطفال", f"{int(s['مسائي_باطنة']):,} باطنة | {int(s['مسائي_اطفال']):,} أطفال"),
-            ("مسائي أسنان / علاج طبيعي / عظام", f"{int(s['مسائي_اسنان']):,} | {int(s['مسائي_علاج_طبيعي']):,} | {int(s['مسائي_عظام']):,}"),
-            ("إجمالي مترددي العيادات المسائية", f"{int(s['مسائي_باطنة'] + s['مسائي_اطفال'] + s['مسائي_اسنان'] + s['مسائي_علاج_طبيعي'] + s['مسائي_عظام']):,}")
-        ]
-    }
-
-    for sec_name in selected_sections:
-        if sec_name in sections_map:
-            pdf.set_fill_color(226, 232, 240)
-            pdf.set_text_color(15, 76, 129)
-            pdf.cell(0, 9, ar(sec_name), border=1, ln=True, align="R", fill=True)
-            pdf.set_text_color(30, 41, 59)
-            for lbl, val in sections_map[sec_name]:
-                pdf.cell(85, 8, ar(val), border=1, align="C")
-                pdf.cell(105, 8, ar(lbl), border=1, align="R")
-                pdf.ln()
-            pdf.ln(3)
-
-    return bytes(pdf.output())
-# 3. الترويسة المركزية وقراءة البيانات اليومية
-moh_logo_path = find_image_file("moh_logo")
-logo_html = f'<img src="data:image/png;base64,{get_image_base64(moh_logo_path)}" alt="شعار وزارة الصحة">' if moh_logo_path else ""
+# 3. الترويسة المركزية للمستشفى
+dir_name, hosp_name = get_hospital_settings()
+moh_path = find_image_file("moh_logo")
+logo_html = f'<img src="data:image/png;base64,{get_image_base64(moh_path)}" alt="شعار الوزارة">' if moh_path else ""
 
 st.markdown(f"""
 <div class="centered-header">
     {logo_html}
-    <h4>جمهورية مصر العربية - وزارة الصحة والسكان - مديرية الشؤون الصحية بالشرقية</h4>
-    <h1>لوحة المتابعة اليومية - مستشفى الصالحية الجديدة المركزي</h1>
+    <h4>{dir_name}</h4>
+    <h1>{APP_NAME} - {hosp_name}</h1>
 </div>
 """, unsafe_allow_html=True)
 
-DAILY_FILE = "daily_data.xlsx"
-@st.cache_data
-def load_daily_data(file_mtime):
-    if not os.path.exists(DAILY_FILE):
-        return None
-    df = pd.read_excel(DAILY_FILE, engine="openpyxl")
-    df["التاريخ"] = pd.to_datetime(df["التاريخ"]).dt.strftime("%Y-%m-%d")
-    return df.sort_values("التاريخ").reset_index(drop=True)
-
-daily_mtime = os.path.getmtime(DAILY_FILE) if os.path.exists(DAILY_FILE) else 0
-df_daily = load_daily_data(daily_mtime)
-
-if df_daily is None:
-    st.error("⚠️ ملف daily_data.xlsx غير موجود! شغّل سكربت build_daily_data.py أولاً.")
+# 4. قراءة البيانات اليومية بشكل فوري وآمن
+df_daily, err_msg = safe_read_excel(DAILY_EXCEL, DAILY_COLUMNS)
+if err_msg is not None:
+    st.error(f"⚠️ {err_msg}")
     st.stop()
 
-# 4. الفلاتر الجانبية الذكية (باليوم أو بالشهر أو بنطاق تاريخ محدد)
+df_daily["التاريخ"] = pd.to_datetime(df_daily["التاريخ"]).dt.strftime("%Y-%m-%d")
+df_daily["السنة"] = pd.to_datetime(df_daily["التاريخ"]).dt.year
+df_daily["رقم_الشهر"] = pd.to_datetime(df_daily["التاريخ"]).dt.month
+df_daily = df_daily.sort_values("التاريخ").reset_index(drop=True)
+
+# 5. القائمة الجانبية والفلاتر الذكية
 with st.sidebar:
     st.header("⚙️ فلاتر المتابعة اليومية")
-    filter_type = st.radio("طريقة التصفية:", ["حسب الشهر", "نطاق تاريخ محدد (من - إلى)", "يوم محدد"])
+    if st.button("🔄 تحديث البيانات الفوري", use_container_width=True):
+        st.rerun()
 
-    if filter_type == "حسب الشهر":
-        months_avail = df_daily["الشهر"].unique().tolist()
-        sel_months = st.multiselect("اختر الشهر أو الأشهر:", options=months_avail, default=months_avail)
-        df_sub = df_daily[df_daily["الشهر"].isin(sel_months)].copy()
+    avail_years = sorted(df_daily["السنة"].unique().tolist())
+    sel_years = st.multiselect("اختر السنة:", options=avail_years, default=avail_years)
+    if not sel_years:
+        st.warning("يرجى اختيار سنة واحدة على الأقل.")
+        st.stop()
+
+    df_year_filtered = df_daily[df_daily["السنة"].isin(sel_years)].copy()
+
+    filter_mode = st.radio("طريقة التصفية:", ["حسب الشهر", "نطاق تاريخ محدد (من - إلى)", "يوم محدد"])
+    if filter_mode == "حسب الشهر":
+        months_list = df_year_filtered["الشهر"].unique().tolist()
+        sel_months = st.multiselect("اختر الشهر أو الأشهر:", options=months_list, default=months_list)
+        df_sub = df_year_filtered[df_year_filtered["الشهر"].isin(sel_months)].copy()
         period_label = " + ".join(sel_months) if sel_months else "غير محدد"
-    elif filter_type == "نطاق تاريخ محدد (من - إلى)":
-        all_dates = sorted(df_daily["التاريخ"].unique().tolist())
-        d_start = st.selectbox("من تاريخ:", options=all_dates, index=0)
-        d_end = st.selectbox("إلى تاريخ:", options=all_dates, index=len(all_dates)-1)
-        df_sub = df_daily[(df_daily["التاريخ"] >= d_start) & (df_daily["التاريخ"] <= d_end)].copy()
+    elif filter_mode == "نطاق تاريخ محدد (من - إلى)":
+        dates_list = sorted(df_year_filtered["التاريخ"].unique().tolist())
+        d_start = st.selectbox("من تاريخ:", options=dates_list, index=0)
+        d_end = st.selectbox("إلى تاريخ:", options=dates_list, index=len(dates_list) - 1)
+        df_sub = df_year_filtered[(df_year_filtered["التاريخ"] >= d_start) & (df_year_filtered["التاريخ"] <= d_end)].copy()
         period_label = f"من {d_start} إلى {d_end}"
     else:
-        all_dates = sorted(df_daily["التاريخ"].unique().tolist(), reverse=True)
-        sel_day = st.selectbox("اختر اليوم:", options=all_dates)
-        df_sub = df_daily[df_daily["التاريخ"] == sel_day].copy()
+        dates_list = sorted(df_year_filtered["التاريخ"].unique().tolist(), reverse=True)
+        sel_day = st.selectbox("اختر اليوم:", options=dates_list)
+        df_sub = df_year_filtered[df_year_filtered["التاريخ"] == sel_day].copy()
         period_label = f"يوم {sel_day}"
 
     if df_sub.empty:
         st.warning("لا توجد بيانات مطابقة للاختيار.")
         st.stop()
 
-    st.divider()
-    st.subheader("🖨️ طباعة تقرير PDF مخصص")
-    all_secs = [
-        "1. الاستقبال والطوارئ",
-        "2. نشاط المعمل",
-        "3. العيادات الصباحية والخدمات",
-        "4. الولادات والغسيل الكلوي",
-        "5. العيادات المسائية"
-    ]
-    chosen_secs = st.multiselect("حدد الأقسام المطلوبة في التقرير:", options=all_secs, default=all_secs)
-    if chosen_secs:
-        if st.button("⚙️ تجهيز ملف PDF للتحميل", use_container_width=True):
-            st.session_state["daily_pdf_ready"] = generate_daily_pdf(df_sub, period_label, chosen_secs)
-        if "daily_pdf_ready" in st.session_state:
-            st.download_button(
-                label="📥 تحميل التقرير اليومي (PDF)",
-                data=st.session_state["daily_pdf_ready"],
-                file_name=f"Daily_Report_{period_label}.pdf",
-                mime="application/pdf",
-                type="primary",
-                use_container_width=True
-            )
+    # تفعيل قسم الأشعة التفصيلي تلقائياً عند اختيار عام 2027 فأكثر
+    has_2027_or_later = bool((df_sub["السنة"] >= 2027).any())
 
-# 5. التبويبات الستة للمتابعة اليومية
-t1, t2, t3, t4, t5, t6 = st.tabs([
+    # أداة طباعة PDF (تظهر فقط لمن لديه صلاحية can_pdf)
+    if can_pdf:
+        st.divider()
+        st.subheader("🖨️ تخصيص وطباعة تقرير PDF")
+        pdf_sections = [
+            "1. الاستقبال والطوارئ",
+            "2. نشاط المعمل اليومي",
+            "3. العيادات الصباحية والخدمات",
+            "4. الولادات والغسيل الكلوي",
+            "5. العيادات المسائية"
+        ]
+        if has_2027_or_later:
+            pdf_sections.append("6. قسم الأشعة التفصيلي (2027+)")
+
+        chosen_secs = st.multiselect("حدد الأقسام المطلوبة للطباعة:", options=pdf_sections, default=pdf_sections)
+        if chosen_secs:
+            if st.button("⚙️ تجهيز ملف PDF للتحميل", use_container_width=True):
+                pdf_bytes = build_daily_custom_pdf(df_sub, period_label, chosen_secs, include_rad_2027=has_2027_or_later)
+                st.session_state["daily_pdf_bytes"] = pdf_bytes
+                log_audit_event(APP_NAME, current_user["username"], current_user["email"], user_role, "تجهيز تقرير PDF", f"الفترة: {period_label}")
+
+            if "daily_pdf_bytes" in st.session_state:
+                st.download_button(
+                    label="📥 تحميل التقرير (PDF)",
+                    data=st.session_state["daily_pdf_bytes"],
+                    file_name=f"Daily_Report_{period_label}.pdf",
+                    mime="application/pdf",
+                    type="primary",
+                    use_container_width=True
+                )
+# 6. بناء التبويبات حسب الصلاحيات المخصصة والسنة المختارة
+tab_names = [
     "🚑 1. الاستقبال والطوارئ",
     "🔬 2. المعمل اليومي",
     "🩺 3. العيادات الصباحية",
     "👶🩸 4. الولادات والغسيل",
-    "🌙 5. العيادات المسائية",
-    "🗄️ 6. إضافة / تعديل يوم"
-])
+    "🌙 5. العيادات المسائية"
+]
+if has_2027_or_later:
+    tab_names.append("☢️ 6. الأشعة التفصيلية (2027+)")
+if can_edit:
+    tab_names.append("🗄️ إدارة البيانات اليومية")
+if user_role == "Admin":
+    tab_names.append("👑 لوحة الأدمن والسجل")
 
-with t1:
+tabs = st.tabs(tab_names)
+t_idx = 0
+
+# --- التبويب 1: الاستقبال والطوارئ ---
+with tabs[t_idx]:
     st.subheader(f"🚑 مؤشرات الاستقبال والطوارئ ({period_label})")
     c1, c2, c3, c4, c5, c6 = st.columns(6)
     c1.metric("مرضى الاستقبال", f"{int(df_sub['مرضى_الاستقبال'].sum()):,}")
@@ -325,8 +159,10 @@ with t1:
     fig_er = px.line(df_sub, x="التاريخ", y=["مرضى_الاستقبال", "طوارئ_جراحة", "طوارئ_عظام"], markers=True, title="التردد اليومي على الاستقبال والطوارئ")
     st.plotly_chart(fig_er, use_container_width=True)
     st.dataframe(df_sub[["التاريخ", "مرضى_الاستقبال", "طوارئ_جراحة", "طوارئ_عظام", "كشك_النسا", "خروج_حسب_الطلب", "خروج_بدون_اذن", "التحويلات", "وفيات_الاستقبال"]], use_container_width=True, hide_index=True)
+t_idx += 1
 
-with t2:
+# --- التبويب 2: المعمل اليومي ---
+with tabs[t_idx]:
     st.subheader(f"🔬 نشاط المعمل اليومي ({period_label})")
     l1, l2, l3, l4 = st.columns(4)
     l1.metric("إجمالي المترددين", f"{int(df_sub['معمل_اجمالي_مترددين'].sum()):,}")
@@ -337,8 +173,10 @@ with t2:
     fig_lab = px.bar(df_sub, x="التاريخ", y=["معمل_عيادات_فحوصات", "معمل_داخلي_فحوصات", "معمل_طوارئ_فحوصات"], barmode="stack", title="توزيع الفحوصات المعملية اليومية")
     st.plotly_chart(fig_lab, use_container_width=True)
     st.dataframe(df_sub[["التاريخ", "معمل_طوارئ_حالات", "معمل_طوارئ_فحوصات", "معمل_عيادات_حالات", "معمل_عيادات_فحوصات", "معمل_داخلي_حالات", "معمل_داخلي_فحوصات", "معمل_اجمالي_مترددين", "معمل_اجمالي_فحوصات"]], use_container_width=True, hide_index=True)
+t_idx += 1
 
-with t3:
+# --- التبويب 3: العيادات الصباحية ---
+with tabs[t_idx]:
     st.subheader(f"🩺 العيادات الصباحية والخدمات العلاجية ({period_label})")
     cl1, cl2, cl3, cl4, cl5, cl6 = st.columns(6)
     cl1.metric("عيادات مجمعة", f"{int(df_sub['عيادات_مجمعة'].sum()):,}")
@@ -351,8 +189,10 @@ with t3:
     fig_cl = px.bar(df_sub, x="التاريخ", y="عيادات_مجمعة", title="إجمالي مترددي العيادات المجمعة يومياً", text_auto=True)
     st.plotly_chart(fig_cl, use_container_width=True)
     st.dataframe(df_sub[["التاريخ", "عيادات_مجمعة", "عيادة_عظام", "جبيرة", "خلع_اسنان", "غيار", "جلسات_علاج_طبيعي"]], use_container_width=True, hide_index=True)
+t_idx += 1
 
-with t4:
+# --- التبويب 4: الولادات والغسيل الكلوي ---
+with tabs[t_idx]:
     st.subheader(f"👶🩸 الولادات وجلسات الغسيل الكلوي اليومية ({period_label})")
     bg1, bg2, bg3 = st.columns(3)
     bg1.metric("ولادات طبيعية", f"{int(df_sub['ولادة_طبيعية'].sum()):,}")
@@ -362,8 +202,10 @@ with t4:
     fig_bg = px.bar(df_sub, x="التاريخ", y="غسيل_كلوي", title="جلسات الغسيل الكلوي اليومية", text_auto=True, color_discrete_sequence=["#0284c7"])
     st.plotly_chart(fig_bg, use_container_width=True)
     st.dataframe(df_sub[["التاريخ", "ولادة_طبيعية", "ولادة_قيصرية", "غسيل_كلوي"]], use_container_width=True, hide_index=True)
+t_idx += 1
 
-with t5:
+# --- التبويب 5: العيادات المسائية ---
+with tabs[t_idx]:
     st.subheader(f"🌙 العيادات المسائية ({period_label})")
     ev_tot = int(df_sub[["مسائي_باطنة", "مسائي_اطفال", "مسائي_اسنان", "مسائي_علاج_طبيعي", "مسائي_عظام"]].sum().sum())
     e1, e2, e3 = st.columns(3)
@@ -372,28 +214,99 @@ with t5:
     e3.metric("مسائي أطفال", f"{int(df_sub['مسائي_اطفال'].sum()):,}")
 
     st.dataframe(df_sub[["التاريخ", "مسائي_باطنة", "مسائي_اطفال", "مسائي_اسنان", "مسائي_علاج_طبيعي", "مسائي_عظام"]], use_container_width=True, hide_index=True)
+t_idx += 1
 
-with t6:
-    st.subheader("🔒 إدارة وتحديث البيانات اليومية (مخصص للمسؤول فقط)")
-    admin_pass = st.text_input("أدخل كلمة المرور لفتح صلاحيات التعديل والإضافة:", type="password", key="daily_admin_pwd")
+# --- التبويب 6: قسم الأشعة التفصيلي (يظهر فقط من 2027+) ---
+if has_2027_or_later:
+    with tabs[t_idx]:
+        st.subheader(f"☢️ مؤشرات قسم الأشعة التفصيلية ({period_label})")
+        df_27 = df_sub[df_sub["السنة"] >= 2027]
 
-    if admin_pass == "alsalhiadialy2026":  # 👈 يمكنك تغيير كلمة المرور هنا لأي كلمة تريدها
-        st.success("✅ تم التحقق بنجاح! يمكنك الآن تعديل البيانات أو إضافة أيام جديدة.")
-        edited_daily = st.data_editor(df_daily, num_rows="dynamic", use_container_width=True, key="daily_editor")
-        c_save, c_dl = st.columns(2)
-        with c_save:
-            if st.button("💾 حفظ التعديلات اليومية على السيرفر", type="primary", use_container_width=True):
+        tot_xray = int(df_27[["xray_داخلي", "xray_استقبال", "xray_عيادات", "xray_اقتصادي_تأمين"]].sum().sum())
+        tot_ct = int(df_27[["ct_داخلي", "ct_استقبال", "ct_عيادات", "ct_اقتصادي_تأمين"]].sum().sum())
+        tot_echo = int(df_27[["ايكو_داخلي", "ايكو_استقبال", "ايكو_عيادات", "ايكو_اقتصادي_تأمين"]].sum().sum())
+        tot_dop = int(df_27[["دوبلر_داخلي", "دوبلر_استقبال", "دوبلر_عيادات", "دوبلر_اقتصادي_تأمين"]].sum().sum())
+        tot_son = int(df_27[["سونار_داخلي", "سونار_استقبال", "سونار_عيادات", "سونار_اقتصادي_تأمين"]].sum().sum())
+        tot_carm = int(df_27["c_arm_عمليات"].sum())
+        tot_ecg = int(df_27["رسم_قلب_اقسام"].sum())
+
+        r1, r2, r3, r4 = st.columns(4)
+        r1.metric("أشعة عادية (X-Ray)", f"{tot_xray:,}")
+        r2.metric("أشعة مقطعية (CT)", f"{tot_ct:,}")
+        r3.metric("إيكو (Echo) / دوبلر", f"{tot_echo:,} إيكو", f"{tot_dop:,} دوبلر")
+        r4.metric("سونار / C-Arm / رسم قلب", f"{tot_son:,} سونار", f"{tot_carm:,} C-Arm | {tot_ecg:,} ECG")
+
+        rad_summary_df = pd.DataFrame({
+            "نوع الفحص": ["X-Ray", "CT مقطعية", "إيكو (Echo)", "دوبلر (Doppler)", "سونار (Sonar)", "C-Arm عمليات", "رسم قلب"],
+            "إجمالي الحالات": [tot_xray, tot_ct, tot_echo, tot_dop, tot_son, tot_carm, tot_ecg]
+        })
+        fig_rad = px.bar(rad_summary_df, x="نوع الفحص", y="إجمالي الحالات", text_auto=True, title="مقارنة إجمالي فحوصات الأشعة حسب النوع (2027+)", color="نوع الفحص")
+        st.plotly_chart(fig_rad, use_container_width=True)
+
+        rad_cols = [
+            "التاريخ",
+            "xray_داخلي", "xray_استقبال", "xray_عيادات", "xray_اقتصادي_تأمين",
+            "ct_داخلي", "ct_استقبال", "ct_عيادات", "ct_اقتصادي_تأمين",
+            "ايكو_داخلي", "ايكو_استقبال", "ايكو_عيادات", "ايكو_اقتصادي_تأمين",
+            "دوبلر_داخلي", "دوبلر_استقبال", "دوبلر_عيادات", "دوبلر_اقتصادي_تأمين",
+            "سونار_داخلي", "سونار_استقبال", "سونار_عيادات", "سونار_اقتصادي_تأمين",
+            "c_arm_عمليات", "رسم_قلب_اقسام"
+        ]
+        st.dataframe(df_27[rad_cols], use_container_width=True, hide_index=True)
+    t_idx += 1
+
+# --- تبويب إدارة البيانات اليومية (يظهر لمن لديه صلاحية can_edit) ---
+if can_edit:
+    with tabs[t_idx]:
+        st.subheader("🗄️ إدارة وتحديث البيانات اليومية")
+
+        with st.expander("📅 توليد أيام شهر كامل (مثل يناير 2027) بضغطة زر", expanded=False):
+            g_c1, g_c2, g_c3 = st.columns([1, 1, 1.5])
+            gen_y = g_c1.number_input("السنة:", min_value=2026, max_value=2050, value=2027, step=1)
+            gen_m_name = g_c2.selectbox("الشهر:", options=list(MONTH_ORDER.keys()))
+            if g_c3.button(f"✨ توليد أيام شهر {gen_m_name} {gen_y}", use_container_width=True):
+                m_num = MONTH_ORDER[gen_m_name]
+                days_in_m = pd.Period(f"{gen_y}-{m_num:02d}").days_in_month
+                new_days = []
+                for d in range(1, days_in_m + 1):
+                    d_str = f"{gen_y}-{m_num:02d}-{d:02d}"
+                    if d_str not in df_daily["التاريخ"].values:
+                        row = {col: 0 for col in DAILY_COLUMNS}
+                        row.update({"التاريخ": d_str, "السنة": int(gen_y), "الشهر": gen_m_name, "رقم_الشهر": m_num})
+                        new_days.append(row)
+                if new_days:
+                    df_combined = pd.concat([df_daily, pd.DataFrame(new_days)], ignore_index=True).sort_values("التاريخ").reset_index(drop=True)
+                    ok, msg = safe_write_excel(df_combined, DAILY_EXCEL)
+                    if ok:
+                        log_audit_event(APP_NAME, current_user["username"], current_user["email"], user_role, "توليد شهر يومي", f"توليد {gen_m_name} {gen_y}")
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.error(msg)
+                else:
+                    st.info("جميع أيام هذا الشهر موجودة بالفعل في الجدول.")
+
+        edited_daily = st.data_editor(df_daily, num_rows="dynamic", use_container_width=True, key="daily_admin_editor")
+        c_s1, c_s2 = st.columns(2)
+        with c_s1:
+            if st.button("💾 حفظ التعديلات اليومية فوراً على السيرفر", type="primary", use_container_width=True):
                 edited_daily = edited_daily.sort_values("التاريخ").reset_index(drop=True)
-                edited_daily.to_excel(DAILY_FILE, index=False, engine="openpyxl")
-                st.cache_data.clear()
-                st.success("✅ تم حفظ البيانات اليومية بنجاح!")
-                st.rerun()
-        with c_dl:
-            buf = io.BytesIO()
-            with pd.ExcelWriter(buf, engine="openpyxl") as writer:
-                edited_daily.to_excel(writer, index=False)
-            st.download_button("📥 تحميل نسخة Excel اليومية", data=buf.getvalue(), file_name="daily_data_updated.xlsx", use_container_width=True)
-    elif admin_pass != "":
-        st.error("❌ كلمة المرور غير صحيحة! لا تملك صلاحية تعديل البيانات.")
-    else:
-        st.info("ℹ️ هذا القسم محمي؛ العرض والطباعة متاحان للجميع، والتعديل يتطلب كلمة مرور المسؤول.")
+                ok, msg = safe_write_excel(edited_daily, DAILY_EXCEL)
+                if ok:
+                    log_audit_event(APP_NAME, current_user["username"], current_user["email"], user_role, "تعديل بيانات يومية", "حفظ تعديلات جدول البيانات اليومية")
+                    st.success(msg)
+                    st.rerun()
+                else:
+                    st.error(msg)
+        with c_s2:
+            if can_export:
+                buf = io.BytesIO()
+                with pd.ExcelWriter(buf, engine="openpyxl") as writer:
+                    edited_daily.to_excel(writer, index=False)
+                st.download_button("📥 تحميل نسخة Excel اليومية", data=buf.getvalue(), file_name="daily_data_backup.xlsx", use_container_width=True)
+    t_idx += 1
+
+# --- تبويب لوحة الأدمن وسجل النشاطات (للأدمن فقط) ---
+if user_role == "Admin":
+    with tabs[t_idx]:
+        render_admin_control_panel(current_user, APP_NAME)
