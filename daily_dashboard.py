@@ -9,7 +9,7 @@ from core_system import (
     DAILY_EXCEL, DAILY_COLUMNS, MONTH_ORDER,
     find_image_file, get_image_base64, safe_read_excel, safe_write_excel,
     get_hospital_settings, log_audit_event, render_theme_switcher,
-    enforce_authentication, render_admin_control_panel, header_logos
+    enforce_authentication, render_admin_control_panel, header_logos, render_developer_signature
 )
 from pdf_generator import build_daily_custom_pdf
 
@@ -97,36 +97,6 @@ with st.sidebar:
     # تفعيل قسم الأشعة التفصيلي تلقائياً عند اختيار عام 2027 فأكثر
     has_2027_or_later = bool((df_sub["السنة"] >= 2027).any())
 
-    # أداة طباعة PDF (تظهر فقط لمن لديه صلاحية can_pdf)
-    if can_pdf:
-        st.divider()
-        st.subheader("🖨️ تخصيص وطباعة تقرير PDF")
-        pdf_sections = [
-            "1. الاستقبال والطوارئ",
-            "2. نشاط المعمل اليومي",
-            "3. العيادات الصباحية والخدمات",
-            "4. الولادات والغسيل الكلوي",
-            "5. العيادات المسائية"
-        ]
-        if has_2027_or_later:
-            pdf_sections.append("6. قسم الأشعة التفصيلي (2027+)")
-
-        chosen_secs = st.multiselect("حدد الأقسام المطلوبة للطباعة:", options=pdf_sections, default=pdf_sections)
-        if chosen_secs:
-            if st.button("⚙️ تجهيز ملف PDF للتحميل", use_container_width=True):
-                pdf_bytes = build_daily_custom_pdf(df_sub, period_label, chosen_secs, include_rad_2027=has_2027_or_later)
-                st.session_state["daily_pdf_bytes"] = pdf_bytes
-                log_audit_event(APP_NAME, current_user["username"], current_user["email"], user_role, "تجهيز تقرير PDF", f"الفترة: {period_label}")
-
-            if "daily_pdf_bytes" in st.session_state:
-                st.download_button(
-                    label="📥 تحميل التقرير (PDF)",
-                    data=st.session_state["daily_pdf_bytes"],
-                    file_name=f"Daily_Report_{period_label}.pdf",
-                    mime="application/pdf",
-                    type="primary",
-                    use_container_width=True
-                )
 # 6. بناء التبويبات حسب الصلاحيات المخصصة والسنة المختارة
 tab_names = [
     "🚑 1. الاستقبال والطوارئ",
@@ -144,6 +114,8 @@ if user_role == "Admin":
 
 if can_edit:
     tab_names = tab_names + ["📝 تسجيل البيانات اليومية"]
+if can_pdf:
+    tab_names = tab_names + ["🖨️ الطباعة"]
 tabs = st.tabs(tab_names)
 
 SECTIONS = {
@@ -156,7 +128,7 @@ SECTIONS = {
 MONTHS = "يناير فبراير مارس ابريل مايو يونيو يوليو اغسطس سبتمبر اكتوبر نوفمبر ديسمبر".split()
 
 if can_edit:
-    with tabs[-1]:
+    with tabs[tab_names.index("📝 تسجيل البيانات اليومية")]:
         if note := st.session_state.pop("entry_flash", None):
             st.success(note)
         with st.form("daily_entry", enter_to_submit=False):
@@ -362,5 +334,41 @@ if user_role == "Admin":
         render_admin_control_panel(current_user, APP_NAME)
 
 if can_pdf:
-    import print_center
-    print_center.render(df_daily, SECTIONS, "التاريخ", "daily_pc")
+    with tabs[tab_names.index("🖨️ الطباعة")]:
+        # أداة طباعة PDF (تظهر فقط لمن لديه صلاحية can_pdf)
+        if can_pdf:
+            st.divider()
+            st.subheader("🖨️ تخصيص وطباعة تقرير PDF")
+            pdf_sections = [
+                "1. الاستقبال والطوارئ",
+                "2. نشاط المعمل اليومي",
+                "3. العيادات الصباحية والخدمات",
+                "4. الولادات والغسيل الكلوي",
+                "5. العيادات المسائية"
+            ]
+            if has_2027_or_later:
+                pdf_sections.append("6. قسم الأشعة التفصيلي (2027+)")
+
+            chosen_secs = st.multiselect("حدد الأقسام المطلوبة للطباعة:", options=pdf_sections, default=pdf_sections)
+            if chosen_secs:
+                if st.button("⚙️ تجهيز ملف PDF للتحميل", use_container_width=True):
+                    pdf_bytes = build_daily_custom_pdf(df_sub, period_label, chosen_secs, include_rad_2027=has_2027_or_later)
+                    st.session_state["daily_pdf_bytes"] = pdf_bytes
+                    log_audit_event(APP_NAME, current_user["username"], current_user["email"], user_role, "تجهيز تقرير PDF", f"الفترة: {period_label}")
+
+                if "daily_pdf_bytes" in st.session_state:
+                    st.download_button(
+                        label="📥 تحميل التقرير (PDF)",
+                        data=st.session_state["daily_pdf_bytes"],
+                        file_name=f"Daily_Report_{period_label}.pdf",
+                        mime="application/pdf",
+                        type="primary",
+                        use_container_width=True
+                    )
+
+        if True:
+            import print_center
+            print_center.render(df_daily, SECTIONS, "التاريخ", "daily_pc")
+
+
+render_developer_signature()
