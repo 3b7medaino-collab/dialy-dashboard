@@ -61,6 +61,7 @@ df_daily = df_daily.sort_values("التاريخ").reset_index(drop=True)
 with st.sidebar:
     st.header("⚙️ فلاتر المتابعة اليومية")
     if st.button("🔄 تحديث البيانات الفوري", use_container_width=True):
+        st.cache_data.clear()
         st.rerun()
 
     avail_years = sorted(df_daily["السنة"].unique().tolist())
@@ -141,7 +142,57 @@ if can_edit:
 if user_role == "Admin":
     tab_names.append("👑 لوحة الأدمن والسجل")
 
+if can_edit:
+    tab_names = tab_names + ["📝 تسجيل البيانات اليومية"]
 tabs = st.tabs(tab_names)
+
+SECTIONS = {
+    "🚑 الاستقبال والطوارئ": ["مرضى_الاستقبال", "وفيات_الاستقبال", "كشك_النسا", "خروج_حسب_الطلب", "خروج_بدون_اذن", "التحويلات", "طوارئ_جراحة", "طوارئ_عظام"],
+    "🔬 المعمل اليومي": [c for c in DAILY_COLUMNS if c.startswith("معمل_")],
+    "🏥 العيادات الصباحية": ["عيادة_عظام", "جبيرة", "خلع_اسنان", "غيار", "جلسات_علاج_طبيعي", "عيادات_مجمعة"],
+    "👶 الولادات والغسيل الكلوي": ["ولادة_طبيعية", "ولادة_قيصرية", "غسيل_كلوي"],
+    "🌙 العيادات المسائية": [c for c in DAILY_COLUMNS if c.startswith("مسائي_")],
+}
+MONTHS = "يناير فبراير مارس ابريل مايو يونيو يوليو اغسطس سبتمبر اكتوبر نوفمبر ديسمبر".split()
+
+if can_edit:
+    with tabs[-1]:
+        if note := st.session_state.pop("entry_flash", None):
+            st.success(note)
+        with st.form("daily_entry", enter_to_submit=False):
+            day = st.date_input("التاريخ", value=None, format="DD/MM/YYYY")
+            vals = {}
+            for title, fields in SECTIONS.items():
+                with st.container(border=True):
+                    st.markdown(f"#### {title}")
+                    box = st.columns(2)
+                    for i, f in enumerate(fields):
+                        vals[f] = box[i % 2].number_input(f.replace("_", " "), min_value=0, step=1, value=None, key=f"in_{f}")
+            replace = st.checkbox("استبدال بيانات هذا اليوم إن كانت مسجلة")
+            send = st.form_submit_button("إرسال", type="primary")
+        if send:
+            if not day or all(v is None for v in vals.values()):
+                st.error("اختر التاريخ واكتب رقماً واحداً على الأقل.")
+            else:
+                with st.spinner("⏳ جاري الحفظ..."):
+                    st.cache_data.clear()
+                    fresh, err = safe_read_excel(DAILY_EXCEL, DAILY_COLUMNS)
+                    if err:
+                        st.error(err)
+                    else:
+                        same = pd.to_datetime(fresh["التاريخ"], errors="coerce") == pd.Timestamp(day)
+                        if same.any() and not replace:
+                            st.error("هذا اليوم مسجل. علّم على الاستبدال.")
+                        else:
+                            old = fresh[same].iloc[-1].to_dict() if same.any() else {}
+                            row = {**old, **{k: v for k, v in vals.items() if v is not None}}
+                            row.update({"التاريخ": str(day), "السنة": day.year, "الشهر": MONTHS[day.month - 1], "رقم_الشهر": day.month})
+                            fresh["التاريخ"] = fresh["التاريخ"].astype(str).str[:10]
+                            ok, msg = safe_write_excel(pd.concat([fresh[~same], pd.DataFrame([row])], ignore_index=True).fillna(0), DAILY_EXCEL)
+                            if ok:
+                                st.session_state["entry_flash"] = f"{msg} ({day})"
+                                st.rerun()
+                            st.error(msg)
 t_idx = 0
 
 # --- التبويب 1: الاستقبال والطوارئ ---
@@ -309,3 +360,7 @@ if can_edit:
 if user_role == "Admin":
     with tabs[t_idx]:
         render_admin_control_panel(current_user, APP_NAME)
+
+if can_pdf:
+    import print_center
+    print_center.render(df_daily, SECTIONS, "التاريخ", "daily_pc")
